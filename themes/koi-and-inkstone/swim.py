@@ -6,11 +6,13 @@ import re
 from bisect import bisect_right
 from itertools import permutations
 from pathlib import Path
+from typing import NamedTuple
 
 SIZE = 76
 # Keep the pose canvas shorter than a query-only window. The outlines are
 # normalized to this height, so the koi retains its original proportions.
 POND_HEIGHT = 46
+TURN_HEIGHT = 44
 # Each bout includes a push, a softer correction, then a glide.
 HOME_BOUTS = (5080, 6120, 5520, 5680)
 CRUISE_SPEED = 49.01705  # logical units per second during a normal pass
@@ -19,9 +21,72 @@ LENGTH = 68
 FORK = 61
 PUSH_MS = round(sum(HOME_BOUTS) / len(HOME_BOUTS) * .42)
 
+FLANK = [(3, 4.5), (10, 7), (19, 7.8), (27, 7.3), (35, 5.4),
+         (42, 3.5), (48, 2.4), (52, 1.8)]
+BODY = [(0, 0)] + FLANK + [(56, 0)] + [(s, -d) for s, d in reversed(FLANK)]
+TAIL = [(45, -2), (54, -3), (61, -7.5), (68, -9.5), (65, -3),
+        (FORK, 0), (65, 3), (68, 9.5), (61, 7.5), (54, 3), (45, 2)]
+
+
+class Pose(NamedTuple):
+    knots: list[dict[str, float]]
+    fins: dict[str, list[dict]]
+    silhouette: list[float]
+
+
+def contour(pts, height, tension):
+    """Fit cubic handles in the same coordinate system as the input points."""
+    def command(op, *coords):
+        return {"op": op, "values": [round(value, 5) for x, y in coords
+                                   for value in (x / SIZE, .5 + (y - SIZE / 2) / height)]}
+
+    path = [command("M", pts[0])]
+    for i, a in enumerate(pts):
+        prev, b, after = pts[i - 1], pts[(i + 1) % len(pts)], pts[(i + 2) % len(pts)]
+        c1 = [a[k] + tension * (b[k] - prev[k]) / 6 for k in (0, 1)]
+        c2 = [b[k] - tension * (after[k] - a[k]) / 6 for k in (0, 1)]
+        path.append(command("C", c1, c2, b))
+    return path + [{"op": "Z"}]
+
+
+def body_layers(height):
+    """Paint the flat body once for each canvas height used by the routes."""
+    def outline(points, tension=1):
+        # The spine runs from nose to tail (leftward), reversing its normal.
+        path = contour([(SIZE * s / LENGTH, SIZE / 2 - d) for s, d in points],
+                       height, tension)
+        # The fork's cubic handles can extend beyond the final station.
+        for cmd in path:
+            values = cmd.get("values", [])
+            values[::2] = [max(0, min(1, x)) for x in values[::2]]
+        return path
+
+    def pair(points, tension=1):
+        return outline(points, tension) + outline([(s, -d) for s, d in points], tension)
+
+    tail = outline(TAIL, .66)
+    rays = pair([(53, 1.5), (59, 3.8), (67, 8.5), (60, 6)], 0.55)
+
+    body = outline(BODY)
+    red = outline([(0, 0), (3, 4.5), (10, 7), (13, 6.5), (12, 3),
+                   (15, 0), (12, -3), (14, -6.8), (10, -7), (3, -4.5)])
+    red += outline([(18, -7.7), (24, -7.2), (29, -6.4), (28, -3),
+                    (32, 0), (28, 4), (25, 6.9), (19, 7.6),
+                    (20, 4), (16, 1), (18, -2), (21, -4)], 0.8)
+    red += outline([(33, -5.8), (39, -4.1), (46, -2.6), (52, -2),
+                    (60, 0), (52, 2), (46, 2.6), (39, 4.1),
+                    (34, 5.6), (36, 2), (32, 0), (36, -2)], 0.7)
+    light = outline([(3, 0), (5, 2.4), (9, 2.8), (10, 0), (9, -2.6), (5, -2.2)])
+    light += outline([(23, -1.1), (28, -1), (32, 0), (28, 0)], 0.45)
+    eyes = pair([(4, 4.8), (5, 3.9), (6.5, 4.6), (6, 5.9), (4.5, 5.7)])
+    return [{"color": color, "path": path} for color, path in [
+        ("#C83E2BDA", tail), ("#F3EFE6AD", rays), ("$vars.Paper", body),
+        ("$vars.Cinnabar", red), ("#F4F1E8", light), ("$vars.Ink", eyes),
+    ]]
+
 
 def pose(t, height, bend=0, steering=None, frame=None):
-    """Integrate the spine in half-unit steps and return the artwork and wake origin."""
+    """Sample a half-unit spine for steering, fin placement and the wake origin."""
     def pulse(at, width):
         # Wrapped distance keeps the first push continuous across the loop.
         return math.exp(-0.5 * (((t - at + .5) % 1 - .5) / width) ** 2)
@@ -79,24 +144,8 @@ def pose(t, height, bend=0, steering=None, frame=None):
         a = angle(s) + axis
         return (x + offset * math.sin(a), y + offset * math.cos(a))
 
-    def outline(points, tension=1):
-        # Convert the contour to cubic Béziers after bending it around the spine.
-        pts = [point(s, d) for s, d in points]
-
-        def command(op, *coords):
-            return {"op": op, "values": [round(value, 5) for x, y in coords
-                                       for value in (x / SIZE, .5 + (y - SIZE / 2) / height)]}
-
-        path = [command("M", pts[0])]
-        for i, a in enumerate(pts):
-            prev, b, after = pts[i - 1], pts[(i + 1) % len(pts)], pts[(i + 2) % len(pts)]
-            c1 = [a[k] + tension * (b[k] - prev[k]) / 6 for k in (0, 1)]
-            c2 = [b[k] - tension * (after[k] - a[k]) / 6 for k in (0, 1)]
-            path.append(command("C", c1, c2, b))
-        return path + [{"op": "Z"}]
-
-    def pair(points, tension=1):
-        return outline(points, tension) + outline([(s, -d) for s, d in points], tension)
+    def outline(points, tension):
+        return contour([point(s, d) for s, d in points], height, tension)
 
     # The inside fin folds back a little while the other steadies the turn.
     fins, rays = [], []
@@ -110,26 +159,23 @@ def pose(t, height, bend=0, steering=None, frame=None):
                          (24, 9*side), (20, 6*side)], .7)
         rays += outline([(15, 7*side), (19, 9*side), (tip, (fan-.5)*side),
                          (20, 10*side)], .45)
-    fins += outline([(45, -2), (54, -3), (61, -7.5), (68, -9.5), (65, -3),
-                     (FORK, 0), (65, 3), (68, 9.5), (61, 7.5), (54, 3), (45, 2)], 0.66)
-    rays += pair([(53, 1.5), (59, 3.8), (67, 8.5), (60, 6)], 0.55)
 
-    flank = [(3, 4.5), (10, 7), (19, 7.8), (27, 7.3), (35, 5.4),
-             (42, 3.5), (48, 2.4), (52, 1.8)]
-    body = outline([(0, 0)] + flank + [(56, 0)] + [(s, -d) for s, d in reversed(flank)])
-    red = outline([(0, 0), (3, 4.5), (10, 7), (13, 6.5), (12, 3),
-                   (15, 0), (12, -3), (14, -6.8), (10, -7), (3, -4.5)])
-    red += outline([(18, -7.7), (24, -7.2), (29, -6.4), (28, -3),
-                    (32, 0), (28, 4), (25, 6.9), (19, 7.6),
-                    (20, 4), (16, 1), (18, -2), (21, -4)], 0.8)
-    red += outline([(33, -5.8), (39, -4.1), (46, -2.6), (52, -2),
-                    (60, 0), (52, 2), (46, 2.6), (39, 4.1),
-                    (34, 5.6), (36, 2), (32, 0), (36, -2)], 0.7)
-    light = outline([(3, 0), (5, 2.4), (9, 2.8), (10, 0), (9, -2.6), (5, -2.2)])
-    light += outline([(23, -1.1), (28, -1), (32, 0), (28, 0)], 0.45)
-    eyes = pair([(4, 4.8), (5, 3.9), (6.5, 4.6), (6, 5.9), (4.5, 5.7)])
-    return {"#C83E2BDA": fins, "#F3EFE6AD": rays, "$vars.Paper": body,
-            "$vars.Cinnabar": red, "#F4F1E8": light, "$vars.Ink": eyes}, fork
+    # Preserve the route fitter's original silhouette samples, including
+    # the flexible fin tips, even though only the fins need posed outlines.
+    def projected(vertices):
+        for s, d in vertices:
+            x, y = point(s, d)
+            yield round(x / SIZE, 5)
+            yield round(.5 + (y - SIZE / 2) / height, 5)
+
+    silhouette = [*projected(BODY + BODY[:1]),
+                  *(v for cmd in fins for v in cmd.get("values", [])[-2:]),
+                  *projected(TAIL + TAIL[:1])]
+    # One knot every four logical units, including both ends.
+    assert (len(spine) - 1) % 8 == 0
+    knots = [{"x": round(x / SIZE, 6), "y": round(.5 + (y - SIZE / 2) / height, 6)}
+             for x, y in spine[::8]]
+    return Pose(knots, {"#C83E2BDA": fins, "#F3EFE6AD": rays}, silhouette), fork
 
 
 def jump_layers(height):
@@ -149,19 +195,25 @@ def jump_layers(height):
         start += duration
     frames.append(dict(frames[0], at=start))
     beat = {"duration": start, "loop": True, "keyframes": frames}
-    return morph_layers(poses, height, beat)
+    return fish_layers(poses, height, beat)
 
 
-def morph_layers(poses, height, beat):
+def fish_layers(poses, height, beat):
+    """Keep the two independently fanning pectorals and their rays behind the body."""
+    style = {"width": SIZE, "height": height}
+    keys = [(round(i / (len(poses) - 1), 7), p) for i, p in enumerate(poses)]
     layers = []
-    for color in poses[0]:
-        frames = [{"at": round(i / (len(poses) - 1), 7), "path": drawing[color]}
-                  for i, drawing in enumerate(poses)]
+    for color in poses[0].fins:
+        frames = [{"at": at, "path": p.fins[color]} for at, p in keys]
         layers.append({"type": "morph-path", "props": {
-            "style": {"width": SIZE, "height": height, "color": color},
-            "keyframes": frames, "timeline": beat,
+            "style": {**style, "color": color}, "keyframes": frames, "timeline": beat,
         }})
 
+    layers.append({"type": "path-deform", "props": {
+        "style": style, "layers": {"$ref": f"KoiBody{height}"},
+        "keyframes": [{"at": at, "points": p.knots} for at, p in keys],
+        "timeline": beat,
+    }})
     return layers
 
 
@@ -217,7 +269,7 @@ def steer(frames, height, offset=0, closed=False):
 
 
 def stroke_layers(frames, poses, height, start, end, closed=False):
-    """Fit the 18 available morph keys to the most informative poses."""
+    """Fit the 18 shared pose keys to the most informative poses."""
     duration = frames[-1]["at"]
     # Wrapped samples keep the home swim continuous through time zero.
     count = len(frames)-1
@@ -230,9 +282,7 @@ def stroke_layers(frames, poses, height, start, end, closed=False):
 
     # Spend keys on changes of silhouette, particularly the nose, fins and
     # tail. The eyes and painted markings inherit the exact same timing.
-    vertices = {i: [v for color in ("$vars.Paper", "#C83E2BDA")
-                    for cmd in drawing(i)[color] for v in cmd.get("values", [])[-2:]]
-                for i in range(start, end+1)}
+    vertices = {i: drawing(i).silhouette for i in range(start, end+1)}
 
     def error(i, a, b):
         u = (time(i)-time(a))/(time(b)-time(a))
@@ -245,10 +295,10 @@ def stroke_layers(frames, poses, height, start, end, closed=False):
         keys.append(new)
         keys.sort()
 
-    # Wox clips each path to its own bounds before rotating the parent.
-    # Include the Bezier handles so interpolation cannot trim a fin.
+    # Keep the sampled silhouette and fin handles inside the rotating canvas.
     for i in keys:
-        for path in drawing(i).values():
+        assert all(0 <= n <= 1 for n in vertices[i]), time(i)
+        for path in drawing(i).fins.values():
             assert all(0 <= n <= 1 for cmd in path for n in cmd.get("values", ())), time(i)
 
     progress = [(time(i), round(j/(len(keys)-1), 7)) for j,i in enumerate(keys)]
@@ -261,7 +311,7 @@ def stroke_layers(frames, poses, height, start, end, closed=False):
         progress.append((duration, progress[0][1]))
     beat = {"duration": duration, "loop": closed,
             "keyframes": [{"at": t, "progress": u} for t,u in progress]}
-    return morph_layers([drawing(i) for i in keys], height, beat)
+    return fish_layers([drawing(i) for i in keys], height, beat)
 
 
 def home_route(height):
@@ -378,11 +428,11 @@ def result_swims(definitions):
                 "DurationMs": duration,
                 "View": {"version": 1, "root": box("stack", {}, [lane])}}
 
-    passage("Arch", 278, 46, 82, (.23, .85),
+    passage("Arch", 278, POND_HEIGHT, 82, (.23, .85),
             [(38, 63), (80, 30), (133, 21), (193, 23), (240, 60)], 0)
-    passage("Wave", 334, 46, 94, (.76, .36),
+    passage("Wave", 334, POND_HEIGHT, 94, (.76, .36),
             [(38, -15), (86, 19), (143, 28), (203, 18), (252, 22), (296, 54)], 5080)
-    passage("Turn", 190, 44, 38, (.48, .69),
+    passage("Turn", 190, TURN_HEIGHT, 38, (.48, .69),
             [(38, -10), (76, 16), (119, 24), (148, 10), (141, -28)], 11200)
 
     def choose(steps):
@@ -702,7 +752,7 @@ def pond(exterior):
         behind, front = water()
         art = [centered(240, h, behind), fish, centered(240, h, front)]
     else:
-        art = [cruise(h), fish]
+        art = [{"$ref": "KoiCruise"}, fish]
     track = box("stack", {"left": 0, "right": 0, "top": 0, "height": h},
                 art, timeline={"$ref": "KoiLanes"})
     bounds = {"height": TOP} if exterior else {"bottom": 0}
@@ -1014,7 +1064,10 @@ if __name__ == "__main__":
     # Preserve the formatting and contents of the other scenes.
     outer = expected["Surfaces"]["App"]["WoxView"]["OuterDecoration"]
     definitions = dict(expected.get("Definitions", {}))
-    definitions.update(KoiRoutes=routes(), KoiLanes=lanes(), KoiJump=jump_layers(POND_HEIGHT))
+    for height in (POND_HEIGHT, TURN_HEIGHT):
+        definitions[f"KoiBody{height}"] = body_layers(height)
+    definitions.update(KoiRoutes=routes(), KoiLanes=lanes(),
+                       KoiJump=jump_layers(POND_HEIGHT), KoiCruise=cruise(POND_HEIGHT))
     clips, rule = result_swims(definitions)
     if "Definitions" not in expected:
         at = text.index('  "Surfaces":')
