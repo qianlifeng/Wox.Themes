@@ -85,7 +85,7 @@ def body_layers(height):
     ]]
 
 
-def pose(t, height, bend=0, steering=None, frame=None):
+def pose(t, height, bend=0, steering=None, frame=None, effort=1):
     """Sample a half-unit spine for steering, fin placement and the wake origin."""
     def pulse(at, width):
         # Wrapped distance keeps the first push continuous across the loop.
@@ -101,7 +101,7 @@ def pose(t, height, bend=0, steering=None, frame=None):
                  + .58 * pulse(.357 + delay, .077) - .29 * pulse(.53 + delay, .09))
         swim = amplitude * drive + .07 * u * math.sin(math.tau * (t - .14 * u))
         if steering is not None:
-            return steering(s) + swim
+            return steering(s) + effort * swim
         # Curl the spine over the crest, keeping the tail flexible.
         return swim + bend * (min(s, 56) - 29) / 30
 
@@ -228,15 +228,19 @@ def swim_phase(ms):
         ms -= bout
 
 
-def steer(frames, height, offset=0, closed=False):
-    """Bend each station along the route, independently of the tail beat."""
-    # Reconstruct the reference path at 800 logical units. Its parent still
-    # adapts the lateral position to the actual window width.
+def arc_lengths(frames):
+    """Measure the reference path at 800 logical units."""
     distance = [0.]
     for a, b in zip(frames, frames[1:]):
         dx = b["translateX"] - a["translateX"] + 8 * (
             b.get("translateXPercent", 0) - a.get("translateXPercent", 0))
         distance.append(distance[-1] + math.hypot(dx, b["translateY"] - a["translateY"]))
+    return distance
+
+
+def steer(frames, height, offset=0, closed=False):
+    """Bend each station along the route, independently of the tail beat."""
+    distance = arc_lengths(frames)
     headings = [math.radians(f["rotate"]) for f in frames]
 
     def direction(d):
@@ -259,10 +263,13 @@ def steer(frames, height, offset=0, closed=False):
             # The skull stays rigid. Shoulders anticipate the bend, while
             # the fin trails the path just taken by the rest of the fish.
             ahead = LENGTH/2 - min(60, max(8, s))
-            return heading - smooth(d + .83*ahead)
+            return heading - smooth(d + (1 if closed else .83)*ahead)
 
         phase = swim_phase(frame["at"] + offset)
-        drawing, fork = pose(phase, height, steering=steering, frame=frame)
+        # As the body coils, ease off the lateral beat. Let the tail push
+        # again as the shoulders straighten on the way out.
+        effort = 1 - .55 * min(1, abs(steering(50) - steering(10))) if closed else 1
+        drawing, fork = pose(phase, height, steering=steering, frame=frame, effort=effort)
         poses.append(drawing)
         forks.append(fork)
     return poses, forks
@@ -303,7 +310,7 @@ def stroke_layers(frames, poses, height, start, end, closed=False):
 
     progress = [(time(i), round(j/(len(keys)-1), 7)) for j,i in enumerate(keys)]
     if closed:
-        # Each half of the lap is wholly submerged while the other is shown.
+        # Only this stroke's interval is visible. Hold its first pose until entry.
         progress = [(t%duration,u) for t,u in progress]
         progress.sort()
         if progress[0][0] > 0:
@@ -319,13 +326,17 @@ def home_route(height):
     # Surface in the clear middle of the empty query, then turn under the
     # opaque cards. The return pass crests a little further to the right.
     points = [(-143, 83), (-78, 52), (-14, 46), (58, 51), (119, 80),
-              (174, 126), (201, 186), (162, 211), (122, 160),
+              (174, 126), (202, 182), (160, 211), (122, 160),
               (105, 98), (64, 55), (6, 47), (-53, 66), (-97, 119),
-              (-147, 172), (-201, 173), (-197, 123)]
-    frames = curve(points, closed=True, height=height)
+              (-147, 169), (-201, 169), (-197, 119)]
+    # Lengthen the tangents at the two tight bends so the nose rounds
+    # each apex in one arc instead of pivoting at the control points.
+    frames = curve(points, closed=True, height=height, tangents={6: 1.45, 7: 1.5, 15: 1.65})
     duration = sum(HOME_BOUTS)
-    for i, f in enumerate(frames):
-        f["at"] = round(i * duration / (len(frames) - 1))
+    # Keep moving through the apex, where spline samples bunch together.
+    distance = arc_lengths(frames)
+    for d, f in zip(distance, frames):
+        f["at"] = round(d * duration / distance[-1])
     # Retiming the whole pose keeps the nose tangent to the curved route.
     start = 0
     for bout in HOME_BOUTS:
@@ -337,7 +348,7 @@ def home_route(height):
     return {"duration": duration, "loop": True, "keyframes": frames}
 
 
-def curve(points, closed, height):
+def curve(points, closed, height, tangents=None, vertical=(), fixed=.6):
     """Sample a spline with the fish facing along its tangent."""
     frames = []
     steps = 12
@@ -360,6 +371,14 @@ def curve(points, closed, height):
             p = b[axis]
             q = (c[axis] - a[axis]) / 2
             r = (d[axis] - b[axis]) / 2
+            if axis == 0:
+                if k % len(points) in vertical:
+                    q = 0
+                if (k+1) % len(points) in vertical:
+                    r = 0
+            if tangents:
+                q *= tangents.get(k % len(points), 1)
+                r *= tangents.get((k + 1) % len(points), 1)
             delta = c[axis] - p
             m, n = 3 * delta - 2 * q - r, q + r - 2 * delta
             return p + u * (q + u * (m + u * n)), q + u * (2 * m + 3 * u * n)
@@ -370,11 +389,10 @@ def curve(points, closed, height):
         # Unwrap the tangent so crossing 180 degrees never spins the fish.
         if frames:
             angle += 360 * round((frames[-1]["rotate"] - angle) / 360)
-        # The painted fish stays 76 units wide. Keep 30% of the route fixed
-        # so the turns stay round on narrow windows, matching the art at 800.
+        # Keep part of each turn at a fixed radius on narrow windows.
         frame = {"at": 0, "translateX": round(x, 2)}
         if closed:
-            frame.update(translateX=round(x * .3, 2), translateXPercent=round(x * 70 / 800, 4))
+            frame.update(translateX=round(x * fixed, 2), translateXPercent=round(x * (1-fixed) / 8, 4))
         frame.update(translateY=round(y - height / 2, 2), rotate=round(angle, 2))
         frames.append(frame)
 
@@ -460,15 +478,14 @@ def plays_koi(step, clips):
     return False
 
 
-# Keep the original 22.4 s circuit and tail clock. The slower parent moves
-# the circuit between passes, only while the fish is below the first row.
+# Keep the original 22.4 s circuit and tail clock.
 TOP = 68
 LAP = sum(HOME_BOUTS)
 # Lateral distance from centre (% of launcher width), vertical offset (px).
 # The two shorelines share this score so the fish never splits at the rim.
-LANES = [(-14, -3), (12, 2), (6, 0), (-11, -8), (16, 3), (-4, -4),
-         (11, -6), (-8, 0), (-17, 4), (4, -9), (-9, 1), (17, -2),
-         (-2, -7), (9, 3), (-4, 0), (-16, -5), (14, 1), (2, -4)]
+LANES = [(-2.5, -3), (2, 2), (6, 0), (-2, -8), (2.5, 3), (-.5, -4),
+         (2, -6), (-8, 0), (-3, 4), (.5, -9), (-1.5, 1), (3, -2),
+         (-.5, -7), (1.5, 3), (-4, 0), (-2.5, -5), (2.5, 1), (.5, -4)]
 PERIOD = LAP * len(LANES) // 2
 
 
@@ -480,6 +497,9 @@ def pass_time(index):
 JUMP_PASSES = (2, 7, 14)
 JUMPS = [(pass_time(i), -1 if i % 2 else 1) for i in JUMP_PASSES]
 IMPACT = 335  # relative to the crest, when the nose contacts the water
+# Offsets for a leap change only in the gap between the two visible tracks.
+FLIGHT_END = 2700
+CRUISE_START = 3350
 
 
 def loop(frames):
@@ -492,68 +512,134 @@ def loop(frames):
 JOIN = 19750
 
 
+# Each excursion starts and ends swimming north on the same short straight.
+# The banks are drawn at 800 x 377. Only the widget homepage uses this depth.
+COURSES = {
+    "Reed": [(-138, 67), (-66, 39), (20, 43), (105, 70), (192, 97),
+             (246, 156), (236, 235), (165, 281), (62, 261), (-26, 289),
+             (-109, 305), (-159, 266)],
+    "Bend": [(-115, 92), (-28, 164), (35, 252), (109, 303), (199, 280),
+             (235, 203), (196, 108), (113, 54), (18, 39), (-79, 51),
+             (-176, 42), (-244, 91), (-254, 184), (-228, 254), (-184, 252)],
+    "Cove": [(-211, 82), (-251, 124), (-235, 222), (-169, 293), (-75, 303),
+             (20, 274), (102, 239), (206, 192), (245, 110), (192, 46),
+             (82, 39), (4, 77), (-36, 159), (-72, 225), (-133, 244)],
+}
+# The early and late leap each replace a pass near the corresponding bank.
+COURSE_ORDER = ("Reed", "Reed", "Bend", "Bend", "Cove", "Reed", "Bend", "Reed", "Cove")
+
+
+def widget_route(name, height):
+    points = [(-168, 166), (-168, 119), *COURSES[name], (-168, 213)]
+    frames = curve(points, closed=True, height=height, vertical={1, len(points)-1}, fixed=.22)
+    distance = arc_lengths(frames)
+    # Put the junction on the existing pond clock. Rotate the samples at
+    # time zero, preserving a continuous, unwrapped heading through the cut.
+    split = min(range(len(frames)), key=lambda i: abs(distance[i]/distance[-1]*LAP - (LAP-JOIN)))
+    winding = frames[-1]["rotate"] - frames[0]["rotate"]
+    for i, (f, d) in enumerate(zip(frames, distance)):
+        if i < split:
+            f["at"] = JOIN + round(d / distance[split] * (LAP-JOIN))
+            f["rotate"] += winding
+        else:
+            f["at"] = round((d-distance[split]) / (distance[-1]-distance[split]) * JOIN)
+    last = dict(frames[split], at=LAP, rotate=frames[split]["rotate"]+winding)
+    frames = frames[split:-1] + frames[:split] + [last]
+    # A push and a glide in each stretch, with zero timing offset at the join.
+    for f in frames:
+        start, end = (0, JOIN) if f["at"] <= JOIN else (JOIN, LAP)
+        cycles = 4 if start == 0 else 1
+        f["at"] += round(85 * math.sin(math.tau * cycles * (f["at"]-start)/(end-start)))
+    return {"duration": LAP, "loop": True, "keyframes": frames}
+
+
+def widget_swims(height):
+    tracks = []
+    for name in COURSES:
+        route = widget_route(name, height)
+        fish = swimmer(route, height, (5000, 12500, JOIN))
+        # Scale the path, never the fish. Keep the surface at 40 and the
+        # bottom passage above the toolbar as the number of rows changes.
+        for f in route["keyframes"]:
+            depth = (f["translateY"] + height/2 - 40) / 270
+            f["translateYPercent"] = round(90 * depth, 4)
+            f["translateY"] = round(f["translateY"] - 377 * .9 * depth, 3)
+        # Intervals are delimited by the same junction used by Playback.
+        keys = [{"at": 0, "opacity": int(COURSE_ORDER[0] == name)}]
+        for lap in range(len(COURSE_ORDER)):
+            visible = int(COURSE_ORDER[(lap+1) % len(COURSE_ORDER)] == name)
+            if visible != keys[-1]["opacity"]:
+                keys.append({"at": lap*LAP + JOIN, "opacity": visible, "curve": "step"})
+        keys.append(dict(keys[0], at=PERIOD))
+        tracks.append(box("stack", {"left": 0, "right": 0, "top": 0, "height": height},
+                          [fish], timeline=loop(keys)))
+    return tracks
+
+
 def routes():
     jumps = {index // 2 for index in JUMP_PASSES}
+    jump_courses = {COURSE_ORDER[i] for i in jumps}
+    assert len(COURSE_ORDER)*LAP == PERIOD
     segments = []
 
     def add(start, end, lap, weight=1, phase=0):
-        segments.append({"From": start, "To": end, "Weight": weight,
-                         "StartMs": lap * LAP + phase if start == "Open" else (lap-1)*LAP + JOIN,
-                         "EndMs": lap * LAP + JOIN})
+        begin = lap * LAP + phase if start == "Open" else (lap-1)*LAP + JOIN
+        finish = lap * LAP + JOIN
+        segment = {"From": start, "To": end+COURSE_ORDER[lap], "Weight": weight,
+                   "StartMs": begin, "EndMs": finish}
+        if lap not in jumps:
+            # Give the two longer meanders more time than the direct crossing.
+            pace = 1 if COURSE_ORDER[lap] == "Reed" else 1.16
+            segment.update(MinDurationMs=round((finish-begin)*pace*.94),
+                           MaxDurationMs=round((finish-begin)*pace*1.12))
+        segments.append(segment)
 
-    for lap in range(len(LANES)//2):
-        if lap in jumps:
-            add("Ready", "Dive", lap, 6)
+    for lap, course in enumerate(COURSE_ORDER):
+        if lap not in jumps:
+            for phase in (0, 490, 960, 1520, 2120, 2780):
+                add("Open", "Ready", lap, 3 if course == "Reed" else 1, phase)
+            for phase in (11720, 12080, 12500, 13050, 13500, 14070):
+                add("Open", "Glide", lap, 3 if course == "Bend" else 1, phase)
+        if not lap:
             continue
-        # Enter the existing swim in either direction, keeping the tail,
-        # turns and wake on the same clock. A late entry on the return leg
-        # needs another ordinary lap before a jump becomes eligible.
-        for phase in (0, 490, 960, 1520, 2120, 2780):
-            add("Open", "Ready", lap, phase=phase)
-        for phase in (11720, 12080, 12500, 13050, 13500, 14070):
-            add("Open", "Glide", lap, phase=phase)
-        if lap:
-            # Keep two whole ordinary circuits between possible breaches.
-            add("Dive", "Glide", lap)
-            add("Glide", "Ready", lap)
-            add("Ready", "Ready", lap)
+        for previous in COURSES:
+            if previous == course:
+                continue
+            if lap in jumps:
+                add("Ready"+previous, "Dive", lap, 6)
+            else:
+                # Two ordinary swims between leaps. No consecutive repeats.
+                if previous in jump_courses:
+                    add("Dive"+previous, "Glide", lap)
+                add("Glide"+previous, "Ready", lap)
+                add("Ready"+previous, "Ready", lap)
     return segments
 
 
 def lanes():
-    def position(i):
-        x, y = LANES[i]
+    """Vary the surface passes, leaving both submerged turns on the spine route."""
+    frames = []
+    for i, (x, y) in enumerate(LANES):
+        # Card gaps reveal the whole turn. Never slide the parent across it.
+        # Keep ordinary variations small relative to the forward swim speed.
         if i in JUMP_PASSES:
-            # The lotus leaves have fixed widths. Centre the flight in the
-            # gap at 440 px and give it the full offset at 800 px.
-            return x*800/360, -x*8*440/360, 0
-        return x, 0, y
-
-    def key(at, offset):
-        percent, x, y = (round(v, 4) for v in offset)
-        return {"at": at, "translateXPercent": percent, "translateX": x, "translateY": y}
-
-    frames = [key(0, position(0))]
-    for i in range(len(LANES)):
-        offset = position(i)
-        # Hold the offset, not the swimmer. Ease to the next lane underwater.
-        start = pass_time(i) + 3860
-        end = min(PERIOD, pass_time(i+1) - 3860)
-        dest = position((i+1) % len(LANES))
-        if i % 2:
-            join = i//2 * LAP + JOIN
-            transitions = [(start, join-50, offset, (0,0,0)),
-                           (join+50, end, (0,0,0), dest)]
+            # The leaves have fixed widths. Centre the leap at 440 px.
+            offset = (x*800/360, -x*8*440/360, 0)
+            samples = (FLIGHT_END, CRUISE_START)
         else:
-            transitions = [(start, end, offset, dest)]
-        for left, right, src, dst in transitions:
-            for step in range(9):
-                t = step / 8
-                u = t*t*(3-2*t)
-                frames.append(key(round(left+(right-left)*t),
-                                  [a+(b-a)*u for a,b in zip(src,dst)]))
-    if frames[-1]["at"] < PERIOD:
-        frames.append(key(PERIOD, position(0)))
+            offset = (x, 0, y)
+            # Sample the wrapped approach exactly at playback time zero.
+            samples = (0, 700, 1400, 2100, pass_time(0), 3350, 3750)
+        for ms in samples:
+            t = (ms - samples[0]) / (samples[-1] - samples[0])
+            weight = 1 - t*t*(3-2*t)
+            percent, dx, dy = (round(v*weight, 4) for v in offset)
+            for dt in (-ms, ms) if ms else (0,):
+                frames.append({"at": (pass_time(i)+dt) % PERIOD, "translateXPercent": percent,
+                               "translateX": dx, "translateY": dy})
+    frames.sort(key=lambda f: f["at"])
+    assert frames[0]["at"] == 0
+    frames.append(dict(frames[0], at=PERIOD))
     return loop(frames)
 
 
@@ -563,7 +649,7 @@ def flight(height, waterline):
     # with forward momentum, and turn back under the opaque cards.
     shoulder = [(800,83.2,39.16,53.71), (900,93,55,51), (1020,102,66,42),
                 (1190,111,73,32), (1460,124,80,27), (2040,148,94,33),
-                (2700,171,114,49), (3350,183,141,75)]
+                (FLIGHT_END,171,114,49)]
     path = [(-t,-x,y,-angle) for t,x,y,angle in reversed(shoulder)]
     for ms in range(-750, 800, 50):
         t = ms / 1000
@@ -575,36 +661,43 @@ def flight(height, waterline):
             frames.append({"at": crest+ms, "translateX": round(sign*x, 2),
                            "translateY": round(y + waterline - height/2, 2),
                            "rotate": round(sign*angle, 2), "flipX": sign < 0,
-                           "opacity": int(abs(ms) < 3350)})
+                           "opacity": int(abs(ms) < FLIGHT_END)})
     return loop([dict(frames[0], at=0), *frames, dict(frames[0], at=PERIOD)])
 
 
 def cruise(height):
-    # Hide the regular arc only when its replacement is behind the cards.
+    # Fade into the depths instead of popping between tracks in a card gap.
     keys = [{"at": 0, "opacity": 1}]
     for crest, _ in JUMPS:
-        for ms, alpha in [(-3351,1), (-3350,0), (3350,0), (3351,1)]:
+        for ms, alpha in [(-3750,1), (-CRUISE_START,0), (CRUISE_START,0), (3750,1)]:
             keys.append({"at": crest+ms, "opacity": alpha})
     keys.append({"at": PERIOD, "opacity": 1})
-    route = home_route(height)
+    style = {"left": 0, "right": 0, "top": 0, "height": height}
+    blank = box("stack", style, [{"$ref": "BlankSwim"}], timeline={"$ref": "KoiLanes"})
+    blank["key"] = "blank-swim"
+    widgets = box("stack", style, {"$ref": "WidgetSwims"})
+    widgets["key"] = "widget-swim"
+    return box("stack", style, [blank, widgets], timeline=loop(keys))
+
+
+def swimmer(route, height, cuts_ms):
     frames = route["keyframes"]
     poses, _ = steer(frames, height, closed=True)
     passes = []
     clock = [f["at"] for f in frames]
-    # Give each surfacing its own morph budget. Exchange them only on
-    # the submerged stretches, well below the visible query strip.
-    for start, end in [(-700, 6300), (11200, 17700)]:
-        a, b = [bisect_right(clock, ms % LAP)-1 for ms in (start, end)]
-        if start < 0:
-            a -= len(frames)-1
+    # Each pass and each turn gets a full set of poses. Switch on a shared
+    # sample so the head, spine and tail agree on both sides of every cut.
+    cuts = [bisect_right(clock, ms)-1 for ms in cuts_ms]
+    count = len(frames)-1
+    for a, b in zip([cuts[-1] - count, *cuts[:-1]], cuts):
         layers = stroke_layers(frames, poses, height, a, b, closed=True)
-        first = int(start < 0)
+        first = int(a < 0)
+        start, end = sorted((clock[a % count], clock[b]))
         visible = {"duration": LAP, "loop": True, "keyframes": [
-            {"at": 0, "opacity": first}, {"at": 9000, "opacity": 1-first, "curve": "step"},
-            {"at": 19500, "opacity": first, "curve": "step"}, {"at": LAP, "opacity": first}]}
+            {"at": 0, "opacity": first}, {"at": start, "opacity": 1-first, "curve": "step"},
+            {"at": end, "opacity": first, "curve": "step"}, {"at": LAP, "opacity": first}]}
         passes.append(box("stack", {"width": SIZE, "height": height}, layers, timeline=visible))
-    return box("stack", {"left": 0, "right": 0, "top": 0, "height": height},
-               [centered(SIZE, height, passes, timeline=route)], timeline=loop(keys))
+    return centered(SIZE, height, passes, timeline=route)
 
 
 def box(kind, style, children, **props):
@@ -752,12 +845,12 @@ def pond(exterior):
         behind, front = water()
         art = [centered(240, h, behind), fish, centered(240, h, front)]
     else:
-        art = [{"$ref": "KoiCruise"}, fish]
+        art = [fish]
     track = box("stack", {"left": 0, "right": 0, "top": 0, "height": h},
                 art, timeline={"$ref": "KoiLanes"})
     bounds = {"height": TOP} if exterior else {"bottom": 0}
     group = box("stack", {"left": 0, "right": 0, "top": 0,
-                          **bounds, "overflow": "hidden"}, [track])
+                          **bounds, "overflow": "hidden"}, [track] if exterior else [{"$ref": "KoiCruise"}, track])
     group["key"] = "koi-surface" if exterior else "koi-underwater"
     return group
 
@@ -767,7 +860,10 @@ def homepage():
     # even if the first query was started immediately after opening Wox.
     root = box("stack", {}, [pond(False)], timeline={"duration": 1, "keyframes": [
         {"at": 0, "opacity": 0}, {"at": 1, "opacity": 1, "curve": "step"}]})
-    return {"View": {"version": 1, "root": root}, "States": swim_states(),
+    states = swim_states()
+    states["Idle"]["HiddenTargets"] = ["widget-swim"]
+    states["HomeWidgets"] = {"Opacity": 1, "HiddenTargets": ["blank-swim"]}
+    return {"View": {"version": 1, "root": root}, "States": states,
             "Playback": playback("koi-underwater")}
 
 
@@ -1068,6 +1164,8 @@ if __name__ == "__main__":
         definitions[f"KoiBody{height}"] = body_layers(height)
     definitions.update(KoiRoutes=routes(), KoiLanes=lanes(),
                        KoiJump=jump_layers(POND_HEIGHT), KoiCruise=cruise(POND_HEIGHT))
+    definitions["BlankSwim"] = swimmer(home_route(POND_HEIGHT), POND_HEIGHT, (6100, 11000, 17100, 21800))
+    definitions["WidgetSwims"] = widget_swims(POND_HEIGHT)
     clips, rule = result_swims(definitions)
     if "Definitions" not in expected:
         at = text.index('  "Surfaces":')
