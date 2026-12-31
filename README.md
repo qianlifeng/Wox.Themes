@@ -1,6 +1,6 @@
 # Wox Themes
 
-A collection of illustrated [Wox](https://github.com/Wox-launcher/Wox) launcher themes. All themes use Theme Schema 3. The four migrated WoxView themes retain their IDs and declare a minimum Wox version of 2.5.5. The animated themes require a build with v3 OuterDecoration, percentage translations, per-axis scaling, mirroring, `Triggers.Animations` and `RandomPosition.Edge` support. The version number alone does not guarantee these features. The draggable headers set only `Insets.Top`. Sunlit Ginger Cat uses four click-through edges. Wox 2.5.4 supports static image surfaces in v2.
+A collection of illustrated [Wox](https://github.com/Wox-launcher/Wox) launcher themes. All themes use Theme Schema 3. The four migrated dynamic themes retain their IDs and declare a minimum Wox version of 2.5.5. Wox groups themes with WoxView layers or motion clips under **Dynamic**, even when the artwork is static. The animated themes require a build with v3 OuterDecoration, percentage translations, per-axis scaling, mirroring, `Triggers.Animations` and `RandomPosition.Edge` support. The version number alone does not guarantee these features. The draggable headers set only `Insets.Top`. Sunlit Ginger Cat uses four click-through edges. Wox 2.5.4 supports static image surfaces in v2.
 
 ## Sunlit Ginger Cat · 窗台大橘 · 桌面巡逻员
 
@@ -79,7 +79,7 @@ An explorer sips a hot drink beside the tent in a 64 px mountain scene. Watch th
 
 ![Dig Deep with a sunny alpine campsite, a lantern-lit mine shaft, and a crystal cart](themes/dig-deep/preview.png)
 
-Dig Deep 1.3.0 uses WoxView drawings and timelines. The standalone JSON requires a Wox build with support for `drawing` items of kind `rects` (minimum version 2.5.5). The preview uses sample results and Wox icons. The sky shows your desktop. The miner and cart appear when the toolbar has room. Reduced motion keeps the scene still.
+Dig Deep 1.3.0 is a dynamic theme with vector drawings and timelines. The standalone JSON requires a Wox build with support for `drawing` items of kind `rects` (minimum version 2.5.5). The preview uses sample results and Wox icons. The sky shows your desktop. The miner and cart appear when the toolbar has room. Reduced motion keeps the scene still.
 
 ## Wox Moonwake · 月汐
 
@@ -99,7 +99,7 @@ Fireworks rise behind the Hong Kong skyline, leaving trails of sparks that fall 
 
 ![Victoria Harbour with Hong Kong skyline fireworks, Observation Wheel, Star Ferry and red-sail junk](themes/victoria-harbour/preview.png)
 
-Victoria Harbour 1.3.0 requires Wox 2.5.5 or later with WoxView drawing support. The entire theme fits in one standalone JSON document with no external assets. To adjust the fireworks, edit [fireworks.py](themes/victoria-harbour/fireworks.py) and run `python3 themes/victoria-harbour/fireworks.py` before packaging.
+Victoria Harbour 1.3.0 requires Wox 2.5.5 or later with dynamic theme support. The entire theme fits in one standalone JSON document with no external assets. To adjust the fireworks, edit [fireworks.py](themes/victoria-harbour/fireworks.py) and run `python3 themes/victoria-harbour/fireworks.py` before packaging.
 
 ## Build and install
 
