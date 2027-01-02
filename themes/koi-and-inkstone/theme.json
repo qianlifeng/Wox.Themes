@@ -5,7 +5,7 @@
   "ThemeName": "i18n:koi_name",
   "ThemeAuthor": "qianlifeng",
   "ThemeUrl": "https://github.com/qianlifeng/Wox.Themes",
-  "Version": "1.15.0",
+  "Version": "1.15.1",
   "Description": "i18n:koi_description",
   "I18n": {
     "zh_CN": {"koi_name": "锦鲤绕砚", "koi_description": "宣纸铺底，荷叶承雨。朱砂锦鲤穿游于选中行的墨池，清空搜索时水纹渐散。图片预览保留原色。"},
@@ -33,7 +33,7 @@
     }
   },
   "Components": {
-    "App": {"BackgroundColor": "#F3EFE6EB", "PaddingTop": 9, "PaddingBottom": 9, "PaddingLeft": 10, "PaddingRight": 10},
+    "App": {"BackgroundColor": "#F3EFE6", "BorderRadius": 14, "PaddingTop": 9, "PaddingBottom": 9, "PaddingLeft": 10, "PaddingRight": 10},
     "QueryBox": {
       "FontColor": "$vars.Ink",
       "BackgroundColor": "transparent",
